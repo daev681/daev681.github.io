@@ -1,0 +1,56 @@
+name: pages
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: prepare
+        env:
+          SITE_KEY: ${{ secrets.SITE_KEY }}
+        run: |
+          node -e '
+            const c = require("crypto"), fs = require("fs")
+            const b = fs.readFileSync("data.bin")
+            const d = c.createDecipheriv("aes-256-gcm", Buffer.from(process.env.SITE_KEY, "hex"), b.subarray(0, 12))
+            d.setAuthTag(b.subarray(12, 28))
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/site.tgz", Buffer.concat([d.update(b.subarray(28)), d.final()]))
+          '
+          mkdir "$RUNNER_TEMP/site"
+          tar -xzf "$RUNNER_TEMP/site.tgz" -C "$RUNNER_TEMP/site"
+          tar -cf "$RUNNER_TEMP/artifact.tar" -C "$RUNNER_TEMP/site" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+      actions: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: cleanup
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id' |
+            while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
